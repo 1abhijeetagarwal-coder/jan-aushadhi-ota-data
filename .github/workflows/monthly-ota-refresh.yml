@@ -1,0 +1,85 @@
+name: Monthly OTA Database Refresh
+
+on:
+  schedule:
+    - cron: "30 2 1 * *"
+  workflow_dispatch:
+    inputs:
+      brand_dataset_url:
+        description: "Optional override URL for Indian Medicine CSV"
+        required: false
+        default: ""
+      jan_aushadhi_csv_url:
+        description: "Optional override URL for Jan Aushadhi CSV"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build OTA SQLite DB, validate CSV, and generate manifest.json
+        env:
+          INPUT_BRAND_URL: ${{ github.event.inputs.brand_dataset_url }}
+          INPUT_CATALOG_URL: ${{ github.event.inputs.jan_aushadhi_csv_url }}
+        run: |
+          ARGS=(
+            --base-url "https://github.com/${{ github.repository }}/releases/download/ota-latest"
+            --jan-aushadhi-csv "data/jan_aushadhi_products.csv"
+            --out-dir "dist"
+          )
+          if [ -n "$INPUT_BRAND_URL" ]; then
+            ARGS+=(--brand-csv-url "$INPUT_BRAND_URL")
+          fi
+          if [ -n "$INPUT_CATALOG_URL" ]; then
+            ARGS+=(--jan-aushadhi-csv-url "$INPUT_CATALOG_URL")
+          fi
+          python3 scripts/build_ota_release.py "${ARGS[@]}"
+
+      - name: Publish rolling ota-latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="OTA Data $(date -u +%Y-%m-%d)"
+          NOTES="Automated monthly refresh of Indian Brand DB (indian_brands.db.z), Jan Aushadhi Catalog CSV, and SHA-256 manifest.json."
+          if gh release view ota-latest >/dev/null 2>&1; then
+            gh release upload ota-latest dist/manifest.json dist/indian_brands.db.z dist/jan_aushadhi_products.csv --clobber
+            gh release edit ota-latest --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create ota-latest dist/manifest.json dist/indian_brands.db.z dist/jan_aushadhi_products.csv --title "$TITLE" --notes "$NOTES"
+          fi
+
+      - name: Optional mirror to Cloudflare R2
+        if: ${{ vars.R2_BUCKET != '' && vars.R2_PUBLIC_BASE_URL != '' && secrets.R2_ENDPOINT != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          python3 scripts/build_ota_release.py \
+            --base-url "${{ vars.R2_PUBLIC_BASE_URL }}" \
+            --out-dir "dist" \
+            --manifest-only
+          aws s3 cp dist/indian_brands.db.z "s3://${{ vars.R2_BUCKET }}/indian_brands.db.z" \
+            --endpoint-url "${{ secrets.R2_ENDPOINT }}" \
+            --content-type "application/gzip" \
+            --cache-control "public, max-age=86400"
+          aws s3 cp dist/jan_aushadhi_products.csv "s3://${{ vars.R2_BUCKET }}/jan_aushadhi_products.csv" \
+            --endpoint-url "${{ secrets.R2_ENDPOINT }}" \
+            --content-type "text/csv; charset=utf-8" \
+            --cache-control "public, max-age=86400"
+          aws s3 cp dist/manifest.json "s3://${{ vars.R2_BUCKET }}/manifest.json" \
+            --endpoint-url "${{ secrets.R2_ENDPOINT }}" \
+            --content-type "application/json" \
+            --cache-control "no-cache"
