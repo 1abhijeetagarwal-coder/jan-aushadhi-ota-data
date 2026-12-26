@@ -61,25 +61,30 @@ jobs:
           fi
 
       - name: Optional mirror to Cloudflare R2
-        if: ${{ vars.R2_BUCKET != '' && vars.R2_PUBLIC_BASE_URL != '' && secrets.R2_ENDPOINT != '' }}
+        if: ${{ vars.R2_BUCKET != '' && vars.R2_PUBLIC_BASE_URL != '' }}
         env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: |
+          if [ -z "$R2_ENDPOINT" ]; then
+            echo "R2_ENDPOINT secret not set; skipping R2 mirror."
+            exit 0
+          fi
           python3 scripts/build_ota_release.py \
             --base-url "${{ vars.R2_PUBLIC_BASE_URL }}" \
             --out-dir "dist" \
             --manifest-only
           aws s3 cp dist/indian_brands.db.z "s3://${{ vars.R2_BUCKET }}/indian_brands.db.z" \
-            --endpoint-url "${{ secrets.R2_ENDPOINT }}" \
+            --endpoint-url "$R2_ENDPOINT" \
             --content-type "application/gzip" \
             --cache-control "public, max-age=86400"
           aws s3 cp dist/jan_aushadhi_products.csv "s3://${{ vars.R2_BUCKET }}/jan_aushadhi_products.csv" \
-            --endpoint-url "${{ secrets.R2_ENDPOINT }}" \
+            --endpoint-url "$R2_ENDPOINT" \
             --content-type "text/csv; charset=utf-8" \
             --cache-control "public, max-age=86400"
           aws s3 cp dist/manifest.json "s3://${{ vars.R2_BUCKET }}/manifest.json" \
-            --endpoint-url "${{ secrets.R2_ENDPOINT }}" \
+            --endpoint-url "$R2_ENDPOINT" \
             --content-type "application/json" \
             --cache-control "no-cache"
